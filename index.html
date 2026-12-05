@@ -18,6 +18,7 @@
         <input id="fileInput" type="file" accept="image/*" hidden />
       </label>
       <button id="ocrBtn" class="btn" disabled title="画像内の文字を自動検出し、編集できるテキストに変換します">文字を自動検出</button>
+      <button id="ocrRectBtn" class="btn toggle" disabled title="ドラッグで囲んだ範囲だけ文字を検出します">範囲で文字検出</button>
       <button id="addTextBtn" class="btn" disabled>＋ テキスト追加</button>
       <button id="eraseBtn" class="btn toggle" disabled title="ドラッグした範囲を周囲の色で塗りつぶして消します">範囲を消す</button>
       <button id="undoBtn" class="btn" disabled title="元に戻す (Ctrl+Z)">元に戻す</button>
@@ -40,7 +41,7 @@
           <p>または「画像を開く」 / Ctrl+V で貼り付け</p>
           <ol>
             <li>画像を読み込む</li>
-            <li>「文字を自動検出」で既存の文字を編集可能なテキストに変換</li>
+            <li>「文字を自動検出」（画像全体）または「範囲で文字検出」（ドラッグで囲んだ部分だけ）で既存の文字を編集可能なテキストに変換</li>
             <li>テキストをドラッグで移動、右パネルで内容・サイズ・フォントを変更</li>
             <li>「PNGで保存」</li>
           </ol>

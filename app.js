@@ -48,7 +48,7 @@
   const layersEl = $('layers'), selRect = $('selRect');
   const fileInput = $('fileInput');
   const btn = {
-    ocr: $('ocrBtn'), add: $('addTextBtn'), erase: $('eraseBtn'), undo: $('undoBtn'),
+    ocr: $('ocrBtn'), ocrRect: $('ocrRectBtn'), add: $('addTextBtn'), erase: $('eraseBtn'), undo: $('undoBtn'),
     compare: $('compareBtn'), fit: $('fitBtn'), export: $('exportBtn'),
   };
   const zoomRange = $('zoomRange'), zoomLabel = $('zoomLabel');
@@ -89,7 +89,7 @@
   let layers = [];
   let selectedId = null;
   let nextId = 1;
-  let eraseMode = false;
+  let mode = null; // null | 'erase' | 'ocr'
   let originalCanvas = null;
   const undoStack = [];
 
@@ -126,7 +126,7 @@
     stageWrap.hidden = false;
     Object.values(btn).forEach((b) => (b.disabled = false));
     zoomRange.disabled = false;
-    setEraseMode(false);
+    setMode(null);
     renderAll();
     fitZoom();
     updateUndoBtn();
@@ -323,7 +323,7 @@
     pushUndo();
     const size = Math.max(16, Math.round(Math.min(W, H) * 0.08));
     const L = addLayer({ x: Math.round(W * 0.1), y: Math.round(H * 0.1), size });
-    setEraseMode(false);
+    setMode(null);
     select(L.id);
     P.text.focus(); P.text.select();
   });
@@ -408,8 +408,8 @@
   stage.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
     const p = toStage(e);
-    if (eraseMode) {
-      drag = { type: 'erase', sx: p.x, sy: p.y };
+    if (mode) {
+      drag = { type: mode, sx: p.x, sy: p.y };
       updateSelRect(p.x, p.y, p.x, p.y);
       selRect.hidden = false;
       stage.setPointerCapture(e.pointerId);
@@ -432,7 +432,7 @@
   stage.addEventListener('pointermove', (e) => {
     if (!drag) return;
     const p = toStage(e);
-    if (drag.type === 'erase') {
+    if (drag.type === 'erase' || drag.type === 'ocr') {
       updateSelRect(drag.sx, drag.sy, p.x, p.y);
     } else if (drag.type === 'move') {
       drag.L.x = Math.round(drag.x0 + p.x - drag.sx);
@@ -452,14 +452,18 @@
   });
   const endDrag = (e) => {
     if (!drag) return;
-    if (drag.type === 'erase') {
+    if (drag.type === 'erase' || drag.type === 'ocr') {
       const p = toStage(e);
       selRect.hidden = true;
       const x = Math.min(drag.sx, p.x), y = Math.min(drag.sy, p.y);
       const w = Math.abs(p.x - drag.sx), h = Math.abs(p.y - drag.sy);
       if (w > 2 && h > 2) {
-        pushUndo(true);
-        inpaintRect(x, y, w, h);
+        if (drag.type === 'erase') {
+          pushUndo(true);
+          inpaintRect(x, y, w, h);
+        } else {
+          runOCR({ x: Math.max(0, x), y: Math.max(0, y), w: Math.min(W, x + w) - Math.max(0, x), h: Math.min(H, y + h) - Math.max(0, y) });
+        }
       }
     } else {
       // drop no-op undo entry for simple clicks
@@ -483,12 +487,15 @@
     });
   }
 
-  function setEraseMode(on) {
-    eraseMode = on;
-    btn.erase.classList.toggle('active', on);
-    stage.classList.toggle('erase-mode', on);
+  function setMode(m) {
+    mode = m;
+    btn.erase.classList.toggle('active', m === 'erase');
+    btn.ocrRect.classList.toggle('active', m === 'ocr');
+    stage.classList.toggle('erase-mode', !!m);
+    selRect.classList.toggle('ocr', m === 'ocr');
   }
-  btn.erase.addEventListener('click', () => setEraseMode(!eraseMode));
+  btn.erase.addEventListener('click', () => setMode(mode === 'erase' ? null : 'erase'));
+  btn.ocrRect.addEventListener('click', () => setMode(mode === 'ocr' ? null : 'ocr'));
 
   // compare (hold)
   const showOrig = (on) => {
@@ -508,7 +515,7 @@
     }
     if (typing) return;
     const L = selected();
-    if (e.key === 'Escape') { setEraseMode(false); select(null); return; }
+    if (e.key === 'Escape') { setMode(null); select(null); return; }
     if (!L) return;
     if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); deleteSelected(); return; }
     const step = e.shiftKey ? 10 : 1;
@@ -620,20 +627,68 @@
     'recognizing text': '文字を認識中',
   };
 
-  btn.ocr.addEventListener('click', async () => {
+  let workerPromise = null;
+  let logger = () => {};
+  function getWorker() {
+    if (!workerPromise) {
+      workerPromise = Tesseract.createWorker(['jpn', 'eng'], 1, { logger: (m) => logger(m) });
+      workerPromise.catch(() => (workerPromise = null));
+    }
+    return workerPromise;
+  }
+
+  // Crop a region (upscaled when small, with a margin filled by the edge color) for better OCR accuracy.
+  function cropForOCR(r) {
+    const f = Math.max(1, Math.min(4, 120 / r.h, 1600 / Math.max(r.w, r.h)));
+    const m = Math.round(Math.min(r.w, r.h) * f * 0.15) + 10;
+    const c = document.createElement('canvas');
+    c.width = Math.round(r.w * f) + m * 2;
+    c.height = Math.round(r.h * f) + m * 2;
+    const ctx = c.getContext('2d');
+    const d = baseCtx.getImageData(Math.floor(r.x), Math.floor(r.y), Math.max(1, Math.round(r.w)), Math.max(1, Math.round(r.h))).data;
+    const iw = Math.max(1, Math.round(r.w)), ih = Math.max(1, Math.round(r.h));
+    let cr = 0, cg = 0, cb = 0, n = 0;
+    for (let x = 0; x < iw; x++) for (const y of [0, ih - 1]) { const i = (y * iw + x) * 4; cr += d[i]; cg += d[i + 1]; cb += d[i + 2]; n++; }
+    for (let y = 0; y < ih; y++) for (const x of [0, iw - 1]) { const i = (y * iw + x) * 4; cr += d[i]; cg += d[i + 1]; cb += d[i + 2]; n++; }
+    ctx.fillStyle = `rgb(${cr / n},${cg / n},${cb / n})`;
+    ctx.fillRect(0, 0, c.width, c.height);
+    ctx.imageSmoothingQuality = 'high';
+    ctx.drawImage(baseCanvas, r.x, r.y, r.w, r.h, m, m, r.w * f, r.h * f);
+    return { canvas: c, f, m };
+  }
+
+  btn.ocr.addEventListener('click', () => { setMode(null); runOCR(null); });
+
+  async function runOCR(region) {
     if (typeof Tesseract === 'undefined') { alert('OCRライブラリを読み込めませんでした。ネットワーク接続を確認してください。'); return; }
-    setEraseMode(false);
+    if (region && (region.w < 4 || region.h < 4)) return;
     showProgress('準備中...', 0);
-    let worker;
+    logger = (m) => showProgress(STATUS_JA[m.status] || m.status, m.progress);
     try {
-      worker = await Tesseract.createWorker(['jpn', 'eng'], 1, {
-        logger: (m) => showProgress(STATUS_JA[m.status] || m.status, m.progress),
-      });
-      const { data } = await worker.recognize(baseCanvas);
+      const worker = await getWorker();
+      let src = baseCanvas, f = 1, m = 0, ox = 0, oy = 0;
+      if (region) {
+        ({ canvas: src, f, m } = cropForOCR(region));
+        ox = region.x; oy = region.y;
+      }
+      await worker.setParameters({ tessedit_pageseg_mode: region ? '6' : '3' });
+      const { data } = await worker.recognize(src);
+      const map = (b) => {
+        const x0 = Math.round(ox + (b.x0 - m) / f), y0 = Math.round(oy + (b.y0 - m) / f);
+        const x1 = Math.round(ox + (b.x1 - m) / f), y1 = Math.round(oy + (b.y1 - m) / f);
+        return {
+          x0: Math.max(0, x0), y0: Math.max(0, y0), x1: Math.min(W, x1), y1: Math.min(H, y1),
+        };
+      };
       const lines = (data.lines || [])
-        .map((l) => ({ text: cleanText(l.text || ''), bbox: l.bbox, conf: l.confidence }))
-        .filter((l) => l.text && l.conf > 35 && l.bbox.x1 - l.bbox.x0 > 3 && l.bbox.y1 - l.bbox.y0 > 3);
-      if (!lines.length) { hideProgress(); alert('文字が見つかりませんでした。「範囲を消す」と「テキスト追加」で手動編集もできます。'); return; }
+        .map((l) => ({ text: cleanText(l.text || ''), bbox: map(l.bbox), conf: l.confidence }))
+        .filter((l) => l.text && l.conf > (region ? 20 : 35) && l.bbox.x1 - l.bbox.x0 > 3 && l.bbox.y1 - l.bbox.y0 > 3);
+      if (!lines.length) {
+        hideProgress();
+        alert(region ? '選択した範囲に文字が見つかりませんでした。範囲を少し広めに選んで試してください。'
+          : '文字が見つかりませんでした。「範囲で文字検出」や「範囲を消す」+「テキスト追加」も試してください。');
+        return;
+      }
 
       showProgress('文字を消去して編集用テキストを作成中...', 1);
       pushUndo(true);
@@ -673,10 +728,8 @@
       console.error(err);
       hideProgress();
       alert('文字の検出に失敗しました: ' + (err.message || err));
-    } finally {
-      if (worker) worker.terminate();
     }
-  });
+  }
 
   // ---------- Export ----------
   function drawLayer(ctx, L) {
