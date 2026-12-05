@@ -1,0 +1,136 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>EasyChangeImages - 画像の文字を自由に編集</title>
+  <meta name="description" content="画像内のテキストを自動検出して、位置・内容・サイズ・フォントを自由に変更できるWebアプリ" />
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <header class="toolbar">
+    <div class="brand">EasyChangeImages</div>
+    <div class="tools">
+      <label class="btn primary" title="画像を開く (ドラッグ&ドロップ / 貼り付けも可)">
+        画像を開く
+        <input id="fileInput" type="file" accept="image/*" hidden />
+      </label>
+      <button id="ocrBtn" class="btn" disabled title="画像内の文字を自動検出し、編集できるテキストに変換します">文字を自動検出</button>
+      <button id="addTextBtn" class="btn" disabled>＋ テキスト追加</button>
+      <button id="eraseBtn" class="btn toggle" disabled title="ドラッグした範囲を周囲の色で塗りつぶして消します">範囲を消す</button>
+      <button id="undoBtn" class="btn" disabled title="元に戻す (Ctrl+Z)">元に戻す</button>
+      <button id="compareBtn" class="btn" disabled title="押している間、元の画像を表示">元画像と比較</button>
+      <span class="sep"></span>
+      <label class="zoom">表示
+        <input id="zoomRange" type="range" min="10" max="300" value="100" disabled />
+        <span id="zoomLabel">100%</span>
+      </label>
+      <button id="fitBtn" class="btn" disabled>全体表示</button>
+      <button id="exportBtn" class="btn primary" disabled>PNGで保存</button>
+    </div>
+  </header>
+
+  <main class="layout">
+    <section id="viewport" class="viewport">
+      <div id="empty" class="empty">
+        <div class="drop">
+          <p class="big">ここに画像をドロップ</p>
+          <p>または「画像を開く」 / Ctrl+V で貼り付け</p>
+          <ol>
+            <li>画像を読み込む</li>
+            <li>「文字を自動検出」で既存の文字を編集可能なテキストに変換</li>
+            <li>テキストをドラッグで移動、右パネルで内容・サイズ・フォントを変更</li>
+            <li>「PNGで保存」</li>
+          </ol>
+        </div>
+      </div>
+      <div id="stageWrap" class="stage-wrap" hidden>
+        <div id="stage" class="stage">
+          <canvas id="baseCanvas"></canvas>
+          <div id="layers"></div>
+          <div id="selRect" class="sel-rect" hidden></div>
+        </div>
+      </div>
+      <div id="progress" class="progress" hidden>
+        <div class="progress-box">
+          <div id="progressText">処理中...</div>
+          <div class="bar"><div id="progressBar"></div></div>
+        </div>
+      </div>
+    </section>
+
+    <aside class="panel">
+      <div id="noSel" class="muted">テキストを選択すると、ここで編集できます。</div>
+      <div id="props" hidden>
+        <h3>テキスト</h3>
+        <textarea id="pText" rows="3"></textarea>
+
+        <div class="row">
+          <label>フォント</label>
+          <select id="pFont"></select>
+        </div>
+        <div class="row">
+          <label>独自フォント</label>
+          <label class="btn small">ファイルから追加<input id="fontFile" type="file" accept=".ttf,.otf,.woff,.woff2" hidden /></label>
+        </div>
+        <div class="row">
+          <label>サイズ</label>
+          <input id="pSize" type="range" min="6" max="400" />
+          <input id="pSizeNum" type="number" min="1" max="2000" class="num" />
+        </div>
+        <div class="row">
+          <label>色</label>
+          <input id="pColor" type="color" />
+          <label class="chk"><input id="pBold" type="checkbox" /> 太字</label>
+          <label class="chk"><input id="pItalic" type="checkbox" /> 斜体</label>
+        </div>
+        <div class="row">
+          <label>縁取り</label>
+          <input id="pStrokeColor" type="color" />
+          <input id="pStroke" type="range" min="0" max="30" step="0.5" />
+          <span id="pStrokeVal" class="val"></span>
+        </div>
+        <div class="row">
+          <label>字間</label>
+          <input id="pSpacing" type="range" min="-20" max="100" step="0.5" />
+          <span id="pSpacingVal" class="val"></span>
+        </div>
+        <div class="row">
+          <label>行間</label>
+          <input id="pLineHeight" type="range" min="0.6" max="3" step="0.05" />
+          <span id="pLineHeightVal" class="val"></span>
+        </div>
+        <div class="row">
+          <label>回転</label>
+          <input id="pRotate" type="range" min="-180" max="180" step="1" />
+          <span id="pRotateVal" class="val"></span>
+        </div>
+        <div class="row">
+          <label>揃え</label>
+          <div class="seg" id="pAlign">
+            <button data-v="left">左</button><button data-v="center">中</button><button data-v="right">右</button>
+          </div>
+          <label class="chk"><input id="pVertical" type="checkbox" /> 縦書き</label>
+        </div>
+        <div class="row">
+          <label>位置</label>
+          X <input id="pX" type="number" class="num" /> Y <input id="pY" type="number" class="num" />
+        </div>
+        <div class="row actions">
+          <button id="dupBtn" class="btn small">複製</button>
+          <button id="delBtn" class="btn small danger">削除</button>
+        </div>
+      </div>
+
+      <h3>レイヤー</h3>
+      <ul id="layerList" class="layer-list"></ul>
+      <p class="muted small">ヒント: テキストをドラッグで移動、右下の■で拡大縮小。矢印キーで微調整、Deleteで削除。</p>
+    </aside>
+  </main>
+
+  <script src="https://cdn.jsdelivr.net/npm/tesseract.js@5/dist/tesseract.min.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
