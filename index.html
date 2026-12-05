@@ -19,6 +19,11 @@
       </label>
       <button id="ocrBtn" class="btn" disabled title="画像内の文字を自動検出し、編集できるテキストに変換します">文字を自動検出</button>
       <button id="ocrRectBtn" class="btn toggle" disabled title="ドラッグで囲んだ範囲だけ文字を検出します">範囲で文字検出</button>
+      <label class="zoom" title="文字検出の向き。自動で縦書き・横書きを判別します">向き
+        <select id="ocrDir" class="mini-select">
+          <option value="auto">自動</option><option value="h">横書き</option><option value="v">縦書き</option>
+        </select>
+      </label>
       <button id="addTextBtn" class="btn" disabled>＋ テキスト追加</button>
       <button id="eraseBtn" class="btn toggle" disabled title="ドラッグした範囲を周囲の色で塗りつぶして消します">範囲を消す</button>
       <button id="undoBtn" class="btn" disabled title="元に戻す (Ctrl+Z)">元に戻す</button>

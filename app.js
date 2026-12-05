@@ -209,6 +209,109 @@
 
   function layerEl(id) { return layersEl.querySelector(`[data-id="${id}"]`); }
 
+  // ---------- Vertical text layout (shared by screen and export, so both match exactly) ----------
+  const fontStr = (L) => `${L.italic ? 'italic ' : ''}${L.bold ? 700 : 400} ${L.size}px ${cssFamily(L.font)}`;
+  const measureCtx = document.createElement('canvas').getContext('2d');
+  // Rotated 90° in vertical writing (brackets, long-vowel mark, dashes, arrows, ellipsis...)
+  const V_ROTATE = new Set([...'ー－〜～…‥＝→←⇒⇔（）「」『』【】〔〕［］｛｝〈〉《》〖〗〘〙＜＞｜：；—―–＿≒≠']);
+  // Moved to the upper-right of the cell (、。，．)
+  const V_PUNCT = new Set([...'、。，．､｡']);
+  const V_SMALL = new Set([...'ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶㇰㇱㇲㇳㇴㇵㇶㇷㇸㇹㇺㇻㇼㇽㇾㇿ']);
+  const isAscii = (ch) => ch.charCodeAt(0) >= 0x20 && ch.charCodeAt(0) <= 0x7e;
+
+  function tokenizeColumn(line) {
+    const chars = Array.from(line);
+    const out = [];
+    for (let i = 0; i < chars.length;) {
+      if (isAscii(chars[i])) {
+        let j = i;
+        while (j < chars.length && isAscii(chars[j])) j++;
+        const run = chars.slice(i, j).join('');
+        // 縦中横: up to 2 half-width digits / ! ? are set horizontally in one cell
+        if (/^[0-9!?]{1,2}$/.test(run)) out.push({ kind: 'tcy', text: run });
+        else if (run.trim() === '') out.push({ kind: 'space', text: run });
+        else out.push({ kind: 'run', text: run });
+        i = j;
+      } else {
+        out.push({ kind: 'up', text: chars[i] });
+        i++;
+      }
+    }
+    return out;
+  }
+
+  function layoutVertical(L) {
+    const ctx = measureCtx;
+    ctx.font = fontStr(L);
+    if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
+    const size = L.size, sp = L.spacing, colW = size * L.lineHeight;
+    const cols = L.text.split('\n').map((line) => {
+      const glyphs = [];
+      let y = 0;
+      for (const t of tokenizeColumn(line)) {
+        const g = { text: t.text, rot: 0, dx: 0, dy: 0, sx: 1, kind: t.kind };
+        let adv;
+        if (t.kind === 'run') {
+          adv = ctx.measureText(t.text).width + sp * (Array.from(t.text).length - 1);
+          g.rot = 90;
+          g.spacing = sp;
+        } else if (t.kind === 'space') {
+          adv = ctx.measureText(t.text).width;
+          g.text = '';
+        } else if (t.kind === 'tcy') {
+          adv = size;
+          const w = ctx.measureText(t.text).width;
+          if (w > size * 0.95) g.sx = (size * 0.95) / w;
+        } else {
+          adv = size;
+          const ch = t.text;
+          if (V_ROTATE.has(ch)) g.rot = 90;
+          else if (V_PUNCT.has(ch)) { g.dx = size * 0.6; g.dy = -size * 0.6; }
+          else if (V_SMALL.has(ch)) { g.dx = size * 0.1; g.dy = -size * 0.1; }
+        }
+        g.cy = y + adv / 2;
+        glyphs.push(g);
+        y += adv + sp;
+      }
+      return { glyphs, len: Math.max(0, y - sp) };
+    });
+    const boxW = Math.max(1, cols.length) * colW;
+    const boxH = Math.max(size, ...cols.map((c) => c.len));
+    const out = [];
+    cols.forEach((c, i) => {
+      const cx = boxW - (i + 0.5) * colW;
+      const off = L.align === 'center' ? (boxH - c.len) / 2 : L.align === 'right' ? boxH - c.len : 0;
+      for (const g of c.glyphs) if (g.text) out.push({ ...g, cx, cy: g.cy + off });
+    });
+    return { glyphs: out, boxW, boxH };
+  }
+
+  let fontsVersion = 0;
+  document.fonts.addEventListener('loadingdone', () => { fontsVersion++; if (W) renderLayers(); });
+
+  function renderVerticalDOM(box, txt, L) {
+    const key = JSON.stringify([L.text, L.size, L.font, L.bold, L.italic, L.spacing, L.lineHeight, L.align, fontsVersion]);
+    if (txt.dataset.key === key) return;
+    txt.dataset.key = key;
+    const { glyphs, boxW, boxH } = layoutVertical(L);
+    box.style.width = boxW + 'px';
+    box.style.height = boxH + 'px';
+    txt.textContent = '';
+    for (const g of glyphs) {
+      const sp = document.createElement('span');
+      sp.className = 'vg';
+      sp.textContent = g.text;
+      sp.style.left = g.cx + g.dx + 'px';
+      sp.style.top = g.cy + g.dy + 'px';
+      sp.style.letterSpacing = (g.spacing || 0) + 'px';
+      let tf = 'translate(-50%,-50%)';
+      if (g.rot) tf += ` rotate(${g.rot}deg)`;
+      if (g.sx !== 1) tf += ` scaleX(${g.sx})`;
+      sp.style.transform = tf;
+      txt.appendChild(sp);
+    }
+  }
+
   function applyLayerStyle(el, L) {
     el.style.left = L.x + 'px';
     el.style.top = L.y + 'px';
@@ -225,11 +328,15 @@
     s.lineHeight = String(L.lineHeight);
     s.letterSpacing = L.spacing + 'px';
     s.textAlign = L.align;
-    s.writingMode = L.vertical ? 'vertical-rl' : 'horizontal-tb';
-    s.textOrientation = L.vertical ? 'upright' : '';
     s.webkitTextStroke = L.stroke > 0 ? `${L.stroke * 2}px ${L.strokeColor}` : '';
     const span = box.firstChild;
-    if (span.textContent !== L.text) span.textContent = L.text;
+    el.classList.toggle('vertical', !!L.vertical);
+    if (L.vertical) {
+      renderVerticalDOM(box, span, L);
+    } else {
+      if (span.dataset.key) { span.dataset.key = ''; span.textContent = ''; s.width = ''; s.height = ''; }
+      if (span.textContent !== L.text) span.textContent = L.text;
+    }
     const handle = box.lastChild;
     handle.style.transform = `scale(${1 / scale})`;
   }
@@ -300,7 +407,10 @@
     P.spacing.value = L.spacing; P.spacingVal.textContent = L.spacing;
     P.lineHeight.value = L.lineHeight; P.lineHeightVal.textContent = L.lineHeight;
     P.rotate.value = L.rotate; P.rotateVal.textContent = L.rotate + '°';
-    [...P.align.children].forEach((b) => b.classList.toggle('on', b.dataset.v === L.align));
+    [...P.align.children].forEach((b) => {
+      b.classList.toggle('on', b.dataset.v === L.align);
+      b.textContent = (L.vertical ? { left: '上', center: '中', right: '下' } : { left: '左', center: '中', right: '右' })[b.dataset.v];
+    });
     P.vertical.checked = L.vertical;
     if (document.activeElement !== P.x) P.x.value = Math.round(L.x);
     if (document.activeElement !== P.y) P.y.value = Math.round(L.y);
@@ -631,7 +741,7 @@
   let logger = () => {};
   function getWorker() {
     if (!workerPromise) {
-      workerPromise = Tesseract.createWorker(['jpn', 'eng'], 1, { logger: (m) => logger(m) });
+      workerPromise = Tesseract.createWorker(['jpn', 'jpn_vert', 'eng'], 1, { logger: (m) => logger(m) });
       workerPromise.catch(() => (workerPromise = null));
     }
     return workerPromise;
@@ -671,8 +781,17 @@
         ({ canvas: src, f, m } = cropForOCR(region));
         ox = region.x; oy = region.y;
       }
-      await worker.setParameters({ tessedit_pageseg_mode: region ? '6' : '3' });
-      const { data } = await worker.recognize(src);
+      const dir = $('ocrDir').value; // auto | h | v
+      // PSM 3: automatic layout (detects vertical columns), 5: vertical block, 6: horizontal block
+      const psms = !region ? ['3']
+        : dir === 'h' ? ['6'] : dir === 'v' ? ['5']
+        : ['3', region.h > region.w * 1.2 ? '5' : '6'];
+      let data;
+      for (const psm of psms) {
+        await worker.setParameters({ tessedit_pageseg_mode: psm });
+        ({ data } = await worker.recognize(src));
+        if ((data.lines || []).some((l) => l.text.trim() && l.confidence > 20)) break;
+      }
       const map = (b) => {
         const x0 = Math.round(ox + (b.x0 - m) / f), y0 = Math.round(oy + (b.y0 - m) / f);
         const x1 = Math.round(ox + (b.x1 - m) / f), y1 = Math.round(oy + (b.y1 - m) / f);
@@ -700,21 +819,40 @@
         const bw = x1 - x0, bh = y1 - y0;
         const color = estimateTextColor(x0, y0, x1, y1);
         const hasCJK = new RegExp(`[${CJK}]`).test(l.text);
-        const hasDesc = /[gjpqy]/.test(l.text);
-        let size = hasCJK ? bh / 0.9 : hasDesc ? bh / 0.95 : bh / 0.75;
-        const L = addLayer({ text: l.text, x: x0, y: y0, size: Math.round(size), color });
-        created.push({ L, bw, bh, x0, y0, hasCJK });
+        const nChars = Array.from(l.text).length;
+        const vertical = dir === 'v' ? hasCJK : dir === 'h' ? false : nChars >= 2 && bh > bw * 1.3;
+        let L;
+        if (vertical) {
+          L = addLayer({ text: l.text, x: x0, y: y0, size: Math.round(bw / 0.92), color, vertical: true });
+        } else {
+          const hasDesc = /[gjpqy]/.test(l.text);
+          const size = hasCJK ? bh / 0.9 : hasDesc ? bh / 0.95 : bh / 0.75;
+          L = addLayer({ text: l.text, x: x0, y: y0, size: Math.round(size), color });
+        }
+        created.push({ L, bw, bh, x0, y0, hasCJK, vertical });
       }
       // erase all detected regions after colors have been sampled
       for (const c of created) {
-        const pad = Math.max(2, Math.round(c.bh * 0.12));
+        const pad = Math.max(2, Math.round((c.vertical ? c.bw : c.bh) * 0.12));
         inpaintRect(c.x0 - pad, c.y0 - pad, c.bw + pad * 2, c.bh + pad * 2);
       }
       renderLayers();
       // refine: match rendered width to detected width
       for (const c of created) {
-        const el = layerEl(c.L.id);
-        const w = el.firstChild.offsetWidth;
+        const box = layerEl(c.L.id).firstChild;
+        if (c.vertical) {
+          // match rendered column length to the detected length
+          const h = box.offsetHeight;
+          if (h > 0) {
+            const ratio = c.bh / h;
+            if (ratio > 0.5 && ratio < 2) c.L.size = Math.round(c.L.size * Math.sqrt(ratio));
+          }
+          const colW = c.L.size * c.L.lineHeight;
+          c.L.x = Math.round(c.x0 + c.bw / 2 - colW / 2);
+          c.L.y = Math.round(c.y0 - c.L.size * 0.06);
+          continue;
+        }
+        const w = box.offsetWidth;
         if (w > 0) {
           const ratio = c.bw / w;
           if (ratio > 0.5 && ratio < 2) c.L.size = Math.round(c.L.size * Math.sqrt(ratio));
@@ -765,17 +903,21 @@
         draw(line, x, i * lh + baseOff);
       });
     } else {
-      if ('letterSpacing' in ctx) ctx.letterSpacing = '0px';
-      ctx.textBaseline = 'middle';
+      const m = ctx.measureText('Hgあ');
+      const asc = m.fontBoundingBoxAscent ?? L.size * 0.88;
+      const desc = m.fontBoundingBoxDescent ?? L.size * 0.12;
+      const by = (asc - desc) / 2; // baseline offset from the glyph cell's center (same as CSS line-height:1)
+      ctx.textBaseline = 'alphabetic';
       ctx.textAlign = 'center';
-      const adv = L.size + L.spacing;
-      lines.forEach((line, i) => {
-        const chars = Array.from(line);
-        const len = chars.length * adv;
-        const off = L.align === 'center' ? (boxH - len) / 2 : L.align === 'right' ? boxH - len : 0;
-        const cx = boxW - (i + 0.5) * lh;
-        chars.forEach((ch, j) => draw(ch, cx, off + j * adv + L.size / 2));
-      });
+      for (const g of layoutVertical(L).glyphs) {
+        ctx.save();
+        ctx.translate(g.cx + g.dx, g.cy + g.dy);
+        if (g.rot) ctx.rotate((g.rot * Math.PI) / 180);
+        if (g.sx !== 1) ctx.scale(g.sx, 1);
+        if ('letterSpacing' in ctx) ctx.letterSpacing = (g.spacing || 0) + 'px';
+        draw(g.text, 0, by);
+        ctx.restore();
+      }
     }
     ctx.restore();
   }
